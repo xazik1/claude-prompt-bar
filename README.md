@@ -26,6 +26,13 @@ From a shell:
 claude plugin install prompt-bar --marketplace xazik1/claude-prompt-bar
 ```
 
+On an older Claude Code that answers `unknown option '--marketplace'`, use two steps:
+
+```bash
+claude plugin marketplace add xazik1/claude-prompt-bar
+claude plugin install prompt-bar@prompt-bar
+```
+
 Answer `y` to add the marketplace and pick the **user** scope. The bar then shows in every new Claude Code session, in the terminal and in the Desktop app's Code tab (local sessions).
 
 In the Desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `xazik1/claude-prompt-bar`, then Add plugin.
