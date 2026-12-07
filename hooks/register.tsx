@@ -5,12 +5,12 @@ import type { Limit, Snapshot } from '../types'
 
 // The bar reads only Claude Code's own figures ($.session.usage and the
 // session.measure pushes): no model call. Only a press of Master prompt
-// calls the model.
+// calls the model; Compact compacts only when pressed.
 
 const snapshot = atom(
   { plugin: 'prompt-bar', key: 'snapshot' } as const,
-  { limits: [], cache: null },
-  { shape: 'snapshot-2' },
+  { limits: [], cache: null, context: null, costUsd: null },
+  { shape: 'snapshot-3' },
 )
 const now = atom({ plugin: 'prompt-bar', key: 'now' } as const, 0)
 const isRewriting = atom(
@@ -36,7 +36,9 @@ export const SYSTEM = [
 
 type Usage = {
   rateLimits: readonly Limit[]
-  promptCache?: { isWarm: boolean; expiresAt?: number; ttl?: '5m' | '1h' }
+  promptCache?: { isWarm: boolean; expiresAt?: number; ttl?: '5m' | '1h'; recacheTokens?: number }
+  context?: { tokens?: number; window: number; percent?: number }
+  cost?: { usd: number }
 }
 
 function toSnapshot(u: Usage): Snapshot {
@@ -51,16 +53,87 @@ function toSnapshot(u: Usage): Snapshot {
           isWarm: u.promptCache.isWarm,
           expiresAt: u.promptCache.expiresAt,
           ttlMinutes: u.promptCache.ttl === '5m' ? 5 : 60,
+          recacheTokens: u.promptCache.recacheTokens,
         }
       : null,
+    context: u.context
+      ? { tokens: u.context.tokens, window: u.context.window, percent: u.context.percent }
+      : null,
+    costUsd: u.cost ? u.cost.usd : null,
   }
 }
 
 async function refresh($: EngineInterface, u?: Usage) {
   const usage = u ?? (await $.session.usage())
   const at = await $.clock.now()
-  await update($, snapshot, () => toSnapshot(usage))
+  const snap = toSnapshot(usage)
+  await update($, snapshot, () => snap)
   await update($, now, () => at)
+  alertOnce($, snap, at)
+}
+
+// Each alert once: a limit per window, the context per session, the cache per expiry.
+const alerted = new Set<string>()
+
+export function alertsFor(s: Snapshot, at: number): { key: string; text: string }[] {
+  const out: { key: string; text: string }[] = []
+  for (const l of s.limits) {
+    if (l.percentUsed >= 90) {
+      out.push({
+        key: `limit:${l.kind}:${l.resetsAt ?? ''}`,
+        text: `${LONG[l.kind] ?? l.kind} limit at ${Math.round(l.percentUsed)}%`,
+      })
+    }
+  }
+  const ctx = s.context?.percent
+  if (ctx !== undefined && ctx >= 85) {
+    out.push({ key: 'context:85', text: `Context ${Math.round(ctx)}% full: compact soon` })
+  }
+  const exp = s.cache?.expiresAt
+  if (s.cache?.isWarm && exp !== undefined && exp > at && exp - at <= 5 * 60_000) {
+    out.push({ key: `cache:${exp}`, text: 'Prompt cache goes cold in 5 minutes' })
+  }
+
+  return out
+}
+
+function alertOnce($: EngineInterface, s: Snapshot, at: number) {
+  for (const a of alertsFor(s, at)) {
+    if (!alerted.has(a.key)) {
+      alerted.add(a.key)
+      $.ui.toast(a.text)
+    }
+  }
+}
+
+/** 90_400 -> "90k", 1_000_000 -> "1M". */
+export function shortTokens(n: number): string {
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`
+  }
+
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n)
+}
+
+function meter(pct: number, cells = 5) {
+  const on = Math.min(cells, Math.max(0, Math.round((pct / 100) * cells)))
+
+  return '▰'.repeat(on) + '▱'.repeat(cells - on)
+}
+
+function money(usd: number) {
+  return usd < 10 ? `$${usd.toFixed(2)}` : `$${Math.round(usd)}`
+}
+
+async function compactNow($: EngineInterface) {
+  await update($, note, () => 'compacting…')
+  try {
+    const r = await $.session.compact()
+    await refresh($)
+    await update($, note, () => (r.skip ? `compact skipped (${r.skip})` : 'compacted'))
+  } catch (err) {
+    await update($, note, () => `compact failed (${err instanceof Error ? err.message : String(err)})`)
+  }
 }
 
 /** Minutes the cache has left, 0 when cold. */
@@ -355,6 +428,10 @@ export const register: Register = (on, options) => {
       kind,
       limit: s.limits.find(l => l.kind === kind),
     }))
+    const ctxPct = s.context?.percent
+    const ctxTokens =
+      s.context?.tokens !== undefined ? `${shortTokens(s.context.tokens)}/${shortTokens(s.context.window)}` : ''
+    const recache = s.cache?.recacheTokens ? `${shortTokens(s.cache.recacheTokens)} tok` : ''
     const armed = await read($, isArmed)
     const pending = await read($, preview)
     const buttonLabel = busy ? '✦ Rewriting…' : armed ? '✦ Cancel' : '✦ Master prompt'
@@ -400,6 +477,23 @@ export const register: Register = (on, options) => {
               </Box>
             ),
           )}
+          {ctxPct !== undefined ? (
+            <Text>
+              <Text color={colorFor(ctxPct)}>{meter(ctxPct)}</Text> <Text dimColor>ctx</Text>{' '}
+              <Text bold color={colorFor(ctxPct)}>
+                {Math.round(ctxPct)}%
+              </Text>
+              {ctxTokens ? <Text dimColor> {ctxTokens}</Text> : null}
+            </Text>
+          ) : (
+            <Text dimColor>▱▱▱▱▱ ctx --</Text>
+          )}
+          {ctxPct !== undefined && ctxPct >= 70 ? (
+            <Box marginLeft={1}>
+              <Button key="compact" label="Compact" hotkey="k" plain onPress={() => compactNow($)} />
+            </Box>
+          ) : null}
+          {sep}
           {s.cache === null ? (
             <Text dimColor>◌ cache --</Text>
           ) : mins > 0 ? (
@@ -410,9 +504,16 @@ export const register: Register = (on, options) => {
           ) : (
             <Text>
               <Text color="#58a6ff">❄</Text> cache <Text bold color="#58a6ff">cold</Text>
+              {recache ? <Text dimColor> re-cache {recache}</Text> : null}
             </Text>
           )}
           {sep}
+          {s.costUsd !== null ? (
+            <Box flexDirection="row">
+              <Text dimColor>{money(s.costUsd)}</Text>
+              {sep}
+            </Box>
+          ) : null}
           <Button
             key="master-prompt"
             label={buttonLabel}
@@ -469,13 +570,39 @@ export const register: Register = (on, options) => {
         ? chip('cache', ringSvg(0, HEX.track, 16), 'Prompt cache: no reading yet', 'cache', '--', 'gray', '')
         : mins > 0
           ? chip('cache', ringSvg(mins / ttl, HEX.warm, 16), `Prompt cache warm, ${mins} minutes left`, 'cache', 'warm', HEX.warm, `${mins}m left`)
-          : chip('cache', ringSvg(0, HEX.cold, 16), 'Prompt cache cold', 'cache', 'cold', HEX.cold, '')
+          : chip('cache', ringSvg(0, HEX.cold, 16), 'Prompt cache cold', 'cache', 'cold', HEX.cold, recache ? `re-cache ${recache}` : '')
+
+    const ctxChip =
+      ctxPct === undefined
+        ? chip('ctx', ringSvg(0, HEX.track, 16), 'Context: no reading yet', 'ctx', '--', 'gray', '')
+        : chip(
+            'ctx',
+            ringSvg(ctxPct / 100, HEX[colorFor(ctxPct)], 16),
+            `Context ${Math.round(ctxPct)}% full`,
+            'ctx',
+            `${Math.round(ctxPct)}%`,
+            HEX[colorFor(ctxPct)],
+            ctxTokens,
+          )
 
     return (
       <Box flexDirection="column">
       <Box flexDirection="row" alignItems="center" flexWrap="wrap">
         {chips}
+        {ctxChip}
+        {ctxPct !== undefined && ctxPct >= 70 ? (
+          <Box marginRight={1}>
+            <Button key="compact" label="Compact" hotkey="k" dimColor onPress={() => compactNow($)} />
+          </Box>
+        ) : null}
         {cacheChip}
+        {s.costUsd !== null ? (
+          <Box marginRight={1}>
+            <Text size="footnote" dimColor tabular>
+              {money(s.costUsd)}
+            </Text>
+          </Box>
+        ) : null}
         <Button
           key="master-prompt"
           label={buttonLabel}

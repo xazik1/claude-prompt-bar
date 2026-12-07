@@ -3,10 +3,14 @@
 A Claude Code mod that adds one bar above the prompt box:
 
 - **5h / 7d rings**: how much of your 5-hour and 7-day usage limits you have used, with the time to reset. Read from Claude Code's own rate-limit figures (the same the status line gets); no model call.
-- **Prompt cache**: `warm` with the minutes left until the cache expires, or `cold`. Read from Claude Code's own prompt-cache expiry; no model call.
+- **Context**: how full the context window is (`ctx 45% 90k/200k`). From 70% a **Compact** button appears; it compacts the conversation only when you press it.
+- **Session cost**: what this session has cost so far, as `/cost` counts it (an estimate).
+- **Prompt cache**: `warm` with the minutes left until the cache expires, or `cold` with how many tokens the next request will cache again. Read from Claude Code's own prompt-cache expiry; no model call.
 - **Master prompt** (click it; in the terminal you can also focus the bar with ctrl+x tab, then press `m`; or type `/master-prompt`, optionally followed by your draft): rewrites the draft in your prompt box into a stronger, more ambitious prompt and puts it back in the box for you to read before sending. This is the only thing that calls the model (default `opus`, configurable as the plugin option `model`).
 
 Where Claude Code cannot read the prompt box (the Desktop app keeps its own), pressing Master prompt arms it instead: type your draft and press Enter, and it is rewritten rather than sent. If the box will not take the rewrite, it shows in the bar with Send, Copy and Drop.
+
+Alerts (a short notification, once each): a usage limit reaching 90%, the context reaching 85%, the prompt cache 5 minutes from going cold.
 
 If a rewrite fails, the reason (an API error, a dialog in the way, an empty draft) is shown next to the button.
 

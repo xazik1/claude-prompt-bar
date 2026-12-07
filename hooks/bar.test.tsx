@@ -27,7 +27,8 @@ const BAND = {
 function usage(cacheExpiresAt?: number): SessionUsage {
   return {
     startedAt: T0,
-    context: { window: 200000 },
+    context: { window: 200000, tokens: 90000, percent: 45 },
+    cost: { usd: 0.34 },
     rateLimits: [
       { kind: 'five_hour', percentUsed: 42, resetsAt: '2026-12-07T14:30:00Z' },
       { kind: 'seven_day', percentUsed: 91.5, resetsAt: '2026-12-10T12:00:00Z' },
@@ -281,4 +282,69 @@ test('/master-prompt rewrites the text after it and fills the box', async ($, on
   const r = await $.command.run({ command: 'master-prompt', args: 'ship it' } as never)
   expect(r.text).toMatch(/rewritten/)
   expect(filled).toEqual(['BETTER: ok'])
+})
+
+test('the bar shows the context fill and the session cost, on terminal and desktop', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  on('session.usage', () => ({ value: usage() }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: { command: 'master-prompt' } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Text', text: /ctx/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /45%/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /90k\/200k/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /\$0\.34/ })).toBeDefined()
+    // Under 70%: no Compact button.
+    expect(await ui.find({ type: 'Button', key: 'compact' })).toBeUndefined()
+    await ui.unmount()
+  }
+})
+
+test('a full context offers Compact, alerts once, and Compact compacts', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const toasts: string[] = []
+  let compacted = 0
+  const full = { ...usage(), context: { window: 200000, tokens: 176000, percent: 88 } }
+  on('session.usage', () => ({ value: full }))
+  on('ui.toast', (_, e) => {
+    toasts.push(String((e as { text?: unknown }).text ?? e))
+
+    return { value: undefined }
+  })
+  on('session.compact', () => {
+    compacted += 1
+
+    return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } as never
+  })
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+
+  await $.session.measure({ ...full, changed: ['context'] } as never)
+  await $.session.measure({ ...full, changed: ['context'] } as never)
+  expect(toasts.filter(t => /Context 88%/.test(t)).length).toBe(1)
+  expect(toasts.filter(t => /7-day limit at 92%/.test(t)).length).toBe(1)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    await ui.press({ key: 'compact' })
+    expect(await ui.find({ type: 'Text', text: /compacted/ })).toBeDefined()
+    await ui.unmount()
+  }
+  expect(compacted).toBe(2)
+})
+
+test('a cold cache shows what the next request re-caches', async ($, on) => {
+  mock.clock(on, { now: T0 })
+  const cold = { ...usage(), promptCache: { isWarm: false, ttl: '1h' as const, recacheTokens: 85000 } }
+  on('session.usage', () => ({ value: cold }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  await $.session.measure({ ...cold, changed: ['promptCache'] } as never)
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Text', text: /re-cache 85k/ })).toBeDefined()
+    await ui.unmount()
+  }
 })
